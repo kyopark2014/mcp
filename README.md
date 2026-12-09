@@ -543,125 +543,155 @@ brew install graphviz
 aws bedrock list-foundation-models --region=us-west-2 --by-provider anthropic --query "modelSummaries[*].modelId"
 ```
 
-### Message Trim
+### Context Window Management
 
-LangGraph 에이전트([application/langgraph_agent.py](./application/langgraph_agent.py)의 `call_model`)는 LLM 호출 직전에 **HumanMessage 기준 최근 N턴**만 남깁니다. LangGraph state의 `messages`는 checkpointer에 그대로 두고, **모델에 넘기는 메시지만** trim합니다. `history_mode=Enable`/`Disable` 모두 동일하게 적용됩니다.
+긴 대화·거대 도구 결과(문서 fetch 등)를 처리하기 위하여 [runtime_agent/langgraph/langgraph_agent.py](./application/langgraph_agent.py)는 **두 계층**으로 컨텍스트를 관리합니다. 도구 출력 크기를 제한하고, 토큰이 임계치 이상이면 Codex처럼 compaction을 수행합니다. checkpointer·UI의 전체 대화는 유지하고, **모델에 넣는 입력만** 줄입니다.
 
-**기본값:** `MAX_CONTEXT_TURNS = 5` (일반 채팅의 `SimpleMemory(k=5)`와 동일한 “최근 5턴” 의도)
+```text
+call_model 파이프라인
+  sanitize (Bedrock용)
+    → Tool Result Cap          # Codex: ~10k tok, head+tail
+    → thinking sanitize
+    → Codex Compaction         # 토큰 90% 임계치 + handoff 요약
+    → system + messages → LLM
+```
 
-**설정 변경:**
+| 계층 | 역할 | 기준 |
+|------|------|------|
+| **Tool Result Cap** | 개별 도구 출력 크기 억제 | **~10k tokens**, head+tail middle truncate, **LLM 요약 없음** |
+| **Conversation Compaction** | 대화가 길어질 때 오래된 구간을 handoff 요약으로 접기 | tokens (window의 90%), Codex local 스타일 |
 
-- [application/langgraph_agent.py](./application/langgraph_agent.py)의 `MAX_CONTEXT_TURNS` 상수 수정
-- 또는 [application/chat.py](./application/chat.py)의 `create_agent()`에서 config의 `max_turns` / `configurable.max_turns` 지정
-- `max_turns=0`이면 trim 비활성화
+#### Tool Result Cap (Codex local)
 
-상수와 trim 함수는 `langgraph_agent.py`에 정의합니다.
+Compaction만으로는 **한 턴 안의 거대 `ToolMessage`**(예: `web_fetch`의 `get_raw_text`, MCP 조회 JSON)를 막지 못합니다. OpenAI Codex와 같이 **토큰 예산 + 가운데 truncate(head+tail)** 로 자릅니다. **LLM으로 도구 결과를 요약하지 않습니다.**
+
+참고: [Codex truncate.rs](https://github.com/openai/codex/blob/main/codex-rs/utils/string/src/truncate.rs), 기본 `tool_output_token_limit` ≈ 10,000 tokens.
+
+**기본값**
+
+| 항목 | 상수 | 값 |
+|------|------|-----|
+| 도구 결과 1개 | `TOOL_RESULT_MAX_TOKENS` | **10,000** tokens |
+| 토큰 추정 | `approx_tokens_from_text` | UTF-8 bytes / 4 |
+| 자르기 | `truncate_middle_with_token_budget` | head 50% + tail 50%, 가운데 삭제 |
+| 턴 합산 budget | (없음) | Codex와 같이 **결과마다 독립** cap |
+
+**초과 시 형태**
+
+```text
+Warning: truncated tool output (original token count: N)
+<head>…M tokens truncated…<tail>
+```
+
+마커/`Warning` 헤더는 retained text 예산 바깥에 붙습니다(Codex와 동일).
+
+**삽입 위치**
+
+1. **`_action_node`** — `ToolNode.ainvoke` 직후, state/checkpointer에 넣기 **전** (`_cap_tool_node_result`)
+2. **`call_model`** — Bedrock용 메시지 정규화 후 `cap_tool_messages` 재적용 (옛 체크포인트 방어)
+
+UI/SSE의 `truncate_for_stream`(약 8k)과 **별개**입니다. `tool_call_id`는 유지됩니다.
 
 ```python
-# application/langgraph_agent.py
-MAX_CONTEXT_TURNS = 5
+# runtime_agent/langgraph/langgraph_agent.py
+TOOL_RESULT_MAX_TOKENS = 10_000
 
-
-def trim_messages_by_human_turns(messages: list, max_turns: int) -> list:
-    """Keep messages from the last N HumanMessage turns (inclusive)."""
-    if max_turns <= 0 or not messages:
-        return messages
-
-    human_indices = [i for i, msg in enumerate(messages) if isinstance(msg, HumanMessage)]
-    if len(human_indices) <= max_turns:
-        return messages
-
-    return messages[human_indices[-max_turns]:]
+def truncate_middle_with_token_budget(content, *, max_tokens=10_000) -> str: ...
+def cap_tool_messages(messages, *, per_result_max_tokens=10_000) -> list: ...
+def _cap_tool_node_result(result) -> dict: ...
 ```
 
-`call_model`에서는 `ToolMessage` content 정규화 후 trim을 적용합니다.
+단위 테스트: [runtime_agent/langgraph/test_tool_result_cap.py](./application/test_tool_result_cap.py)  
+(head+tail 보존, 결과별 독립 cap, 요약 헬퍼 부재, 뒤 턴 본문 보존)
+
+#### Conversation Compaction (Codex local)
+
+OpenAI Codex **로컬** compaction을 LangGraph/`call_model`에 맞게 이식했습니다. 대화가 모델 context window의 **약 90%**에 이르면 오래된 구간을 handoff 요약으로 접고, 최근 사용자 발화와 **현재 턴**만 자세히 남깁니다.
+
+참고 모델: [Codex Book — Compaction](https://xjli1972.github.io/the-codex-book-public/ch08-compaction.html), [codex compact.rs](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact.rs)
+
+**기본값**
+
+| 항목 | 상수 | 값 |
+|------|------|-----|
+| 트리거 | `COMPACTION_TRIGGER_FRACTION` | context window의 **90%** |
+| Hard cap | `COMPACTION_HARD_FRACTION` | **95%** (초과 시 retain user 예산 축소) |
+| 최근 user 유지 | `COMPACTION_RETAIN_USER_TOKENS` | **20,000** tokens (newest-first) |
+| 토큰 추정 | `approx_tokens_from_text` | UTF-8 bytes / 4 (Codex `APPROX_BYTES_PER_TOKEN`) |
+| 요약 목표 | `COMPACTION_SUMMARY_TARGET_CHARS` | **8,000** chars |
+| 기본 window | `COMPACTION_DEFAULT_CONTEXT_WINDOW` | **200,000** |
+
+`get_model_context_window(model_id, model_type)`가 모델별로 window를 고릅니다. 예: Claude 1M급 ID → 1,000,000, OpenAI/GPT → 272,000, Nova/Ergo → 300,000, 그 외 → 200,000.
+
+**State 필드** (모델 입력용 메타; UI 메시지 삭제 아님)
+
+| 필드 | 의미 |
+|------|------|
+| `conversation_summary` | 지금까지 접힌 구간의 handoff 요약 텍스트 |
+| `conversation_summary_through` | `messages`에서 이미 요약에 포함된 선두 인덱스 (증분 요약용) |
+
+**모델 입력 레이아웃 (compaction 후)**
+
+1. `[conversation summary]` — Codex식 checkpoint (Progress/Decisions, Constraints, Next steps, Critical data)
+2. 최근 **HumanMessage**들 — ≤20k tokens, newest-first. 오래된 assistant/tool 본문은 verbatim으로 두지 않고 요약에 흡수
+3. **마지막 HumanMessage → 끝까지** (`current_turn_tail`) — 해당 턴의 `AIMessage` / `ToolMessage` 쌍을 **그대로** 유지
+
+3번은 Codex 원본(최근 user만 유지)과 다른 **필수 적응**입니다. Bedrock/LangGraph는 미해결 `tool_calls`↔`ToolMessage` 쌍이 필요하므로, 방금 받은 `use-context` 등 현재 턴 도구 결과를 요약만으로 대체하면 API 오류나 “본문을 못 봤다” 응답이 납니다.
+
+**동작 단계**
+
+1. `estimate_model_input_tokens` — 가능하면 최근 `AIMessage.usage_metadata`를 앵커로 쓰고, 그 이후 메시지만 bytes/4로 가산. 없으면 summary + uncovered tail을 bytes/4로 추정.
+2. `tokens <= 90% * window` — 추가 compact 없이, 이미 요약이 있으면 `summary + retained users + tail` 뷰 유지.
+3. 초과 시 — `conversation_summary_through`부터 **마지막 Human 직전**까지를 `summarize_conversation_segment`로 증분 요약.
+4. `_retain_recent_user_messages` — 마지막 Human 이전의 실제 사용자 발화를 newest-first로 최대 20k tokens 복원.
+5. `through`를 마지막 Human 인덱스로 갱신해 다음 호출에서 같은 구간을 재요약하지 않음.
+6. 요약 실패 시 — 새 summary 없이 retained users + current-turn tail만 유지 (fallback).
+7. 뷰가 95% hard cap을 넘으면 retain user 예산을 줄여 재구성.
 
 ```python
-# application/langgraph_agent.py — call_model() 내부
-        max_turns = (
-            config.get("configurable", {}).get("max_turns")
-            or config.get("max_turns")
-            or MAX_CONTEXT_TURNS
-        )
-        trimmed = trim_messages_by_human_turns(messages, max_turns)
-        if len(trimmed) < len(messages):
-            logger.info(
-                f"trimmed messages from {len(messages)} to {len(trimmed)} "
-                f"(max_turns={max_turns})"
-            )
-            messages = trimmed
+# runtime_agent/langgraph/langgraph_agent.py
+COMPACTION_TRIGGER_FRACTION = 0.90
+COMPACTION_HARD_FRACTION = 0.95
+COMPACTION_RETAIN_USER_TOKENS = 20_000
 
-        prompt = ChatPromptTemplate.from_messages(
-            [
-                ("system", system),
-                MessagesPlaceholder(variable_name="messages"),
-            ]
-        )
-        chain = prompt | model
-        async for chunk in chain.astream({"messages": messages}):
-            ...
+def approx_tokens_from_text(text) -> int: ...
+def get_model_context_window(model_id=None, model_type=None) -> int: ...
+def estimate_model_input_tokens(messages, *, prior_summary="", prior_through=0) -> int: ...
+def compact_messages_for_model(messages, *, prior_summary="", prior_through=0, context_window=...) -> tuple[list, str, int]: ...
+def summarize_conversation_segment(messages, *, prior_summary="", target_chars=...) -> str | None: ...
 ```
 
-에이전트 config는 `chat.py`의 `create_agent()`에서 생성하며, `history_mode`와 관계없이 `max_turns`를 전달합니다.
+단위 테스트: [runtime_agent/langgraph/test_conversation_compaction.py](./application/test_conversation_compaction.py)  
+(트리거 미달 no-op, current-turn tool pair 보존, 증분 요약, fallback, retain user 예산, window 분기)
 
-```python
-# application/chat.py — create_agent()
-    if history_mode == "Enable":
-        app = langgraph_agent.buildChatAgentWithHistory(tools)
-        config = {
-            "recursion_limit": 50,
-            "configurable": {
-                "thread_id": user_id,
-                "tools": tools,
-                "system_prompt": None,
-            },
-            "max_turns": langgraph_agent.MAX_CONTEXT_TURNS,
-        }
-    else:
-        app = langgraph_agent.buildChatAgent(tools)
-        config = {
-            "recursion_limit": 50,
-            "configurable": {
-                "thread_id": user_id,
-                "tools": tools,
-                "system_prompt": None,
-            },
-            "max_turns": langgraph_agent.MAX_CONTEXT_TURNS,
-        }
-```
+**Session Storage와의 관계**
 
-**`max_turns=5`의 의미**
+- checkpointer(SQLite)에는 **전체 대화 이력**이 남습니다. Codex처럼 `replace_compacted_history`로 UI/롤아웃을 물리 교체하지 않습니다.
+- compaction·cap은 LLM 컨텍스트 관리용이며, 화면 타임라인의 tool 결과 표시와는 별개입니다(SSE는 별도 truncate).
 
-- **사용자 HumanMessage 5개**와, 각 턴에 이어진 **모든 후속 메시지**를 유지
-- 1턴 = `HumanMessage` 1개 + 그 뒤의 `AIMessage`, `ToolMessage`, 도구 feedback loop 전체
-- 도구를 여러 번 호출해도 **같은 사용자 질문이면 1턴**으로 카운트
+**CloudWatch 로그 키워드**
 
-**예 (도구 사용 포함)**
+| 로그 | 의미 |
+|------|------|
+| `tool result truncated (codex middle):` | Tool Result Cap (head+tail) 적용 |
+| `compacted conversation (codex-local):` | 대화 요약 성공 후 모델 뷰 재구성 |
+| `compaction fallback without new summary (codex-local):` | 대화 요약 실패, users+tail만 유지 |
 
-```
-Human(Q1) → AI(tool_calls) → ToolMessage → AI(A1)
-Human(Q2) → AI(A2)
-Human(Q3) → AI(tool_calls) → ToolMessage → AI(A3)
-```
+#### 두 계층의 관계 / 업계 대비
 
-`max_turns=2`이면 **Q2부터** 유지:
+| 보호 | 무엇을 줄이는가 | 무엇을 못 막는가 |
+|------|-----------------|------------------|
+| Tool Result Cap (Codex middle) | **개별** tool 결과 크기 (~10k tok) | 오래된 대화 턴 자체 |
+| Conversation Compaction | 오래된 **대화** (요약 + 최근 user) | 한 턴 안의 거대 tool 결과 |
 
-```
-Human(Q2) → AI(A2) → Human(Q3) → AI(tool_calls) → ToolMessage → AI(A3)
-```
+**정상 구성 = Tool Result Cap + Codex Compaction.** 둘 다 `call_model` 경로에서 순서대로 동작합니다. 도구 결과에는 LLM 요약을 쓰지 않고, 대화가 길어질 때만 compaction 요약을 씁니다.
 
-**메시지 개수 trim과의 차이**
-
-| 방식 | `N=5`일 때 |
-|------|------------|
-| 이전 (메시지 개수) | 메시지 객체 5개만 유지 → 도구 루프 때문에 사용자 턴 수가 불규칙 |
-| 현재 (HumanMessage 턴) | 사용자 질문 5개 + 각 턴의 AI/Tool 응답 전체 유지 |
-
-**Checkpointer와의 관계**
-
-- `history_mode=Enable`일 때 `MemorySaver` checkpointer에는 **전체 대화 이력**이 저장됩니다.
-- trim은 LLM 컨텍스트 윈도우 관리용이며, 저장된 history를 삭제하지 않습니다.
-- CloudWatch(`/ecs/...`) 또는 애플리케이션 로그에서 `trimmed messages from X to Y (max_turns=5)`로 trim 여부를 확인할 수 있습니다.
+| | Codex (참고) | mcp (현재) |
+|--|--------------|---------------------|
+| 대화 압축 트리거 | window **90%** tokens | 동일 |
+| 대화 압축 후 유지 | 최근 user ≤20k tok + summary | 동일 + **current-turn tail** (Bedrock용) |
+| Tool 출력 | ~10k tok, **head+tail**, 요약 없음 | **동일** |
+| History | compaction 시 세션 history 교체 가능 | checkpointer/UI **유지**, 모델 뷰만 압축 |
 
 ## 배포하기
 
