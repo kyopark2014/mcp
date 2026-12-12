@@ -564,8 +564,6 @@ def bash(command: str) -> str:
     return "\n".join(parts) if parts else "(no output)"
 
 
-
-
 def get_builtin_tools() -> list:
     """Return the list of built-in tools for the skill-aware agent."""
 
@@ -1133,15 +1131,6 @@ def compact_messages_for_model(
         bool(summary),
     )
     return view, summary, last_human
-
-
-
-
-    human_indices = [i for i, msg in enumerate(messages) if isinstance(msg, HumanMessage)]
-    if len(human_indices) <= max_turns:
-        return messages
-
-    return messages[human_indices[-max_turns]:]
 
 
 async def call_model(state: State, config):
