@@ -1,3 +1,4 @@
+import use_aws_policy
 import json
 import os
 import boto3
@@ -189,6 +190,14 @@ def use_aws(
         - For validation errors, the tool attempts to generate the correct input schema
         - All datetime objects are automatically converted to strings for proper JSON serialization
     """
+    # Guardrails first: the Lambda runs with its own execution role.
+    refusal = use_aws_policy.check_use_aws(service_name, operation_name)
+    if refusal:
+        print(f"use_aws refused: {service_name}.{operation_name}")
+        return {"status": "error", "content": [{"text": refusal}]}
+    # Never let the caller pick other credential profiles.
+    profile_name = None
+
     if region is None:
         region = aws_region
 

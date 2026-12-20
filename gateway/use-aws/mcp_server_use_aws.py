@@ -8,6 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from typing import Any, Dict, List, Optional
 
 import boto3
+import use_aws_policy
 from botocore.exceptions import ParamValidationError, ValidationError
 from botocore.response import StreamingBody
 from colorama import Fore, Style, init
@@ -272,6 +273,14 @@ def use_aws(
         - For validation errors, the tool attempts to generate the correct input schema
         - All datetime objects are automatically converted to strings for proper JSON serialization
     """
+    # Guardrails first: the tool runs with the shared runtime role.
+    refusal = use_aws_policy.check_use_aws(service_name, operation_name)
+    if refusal:
+        logger.warning(f"use_aws refused: {service_name}.{operation_name}")
+        return {"status": "error", "content": [{"text": refusal}]}
+    # Never let the model pick other credential profiles.
+    profile_name = None
+
     if region is None:
         region = aws_region
 
