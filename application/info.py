@@ -125,6 +125,24 @@ claude_5_5_sonnet_models = [   # Sonnet 5.5
     }
 ]
 
+claude_5_6_sonnet_models = [   # Sonnet 5.6
+    {
+        "bedrock_region": "us-west-2", # Oregon
+        "model_type": "claude",
+        "model_id": "global.anthropic.claude-sonnet-5-6"
+    },
+    {
+        "bedrock_region": "us-east-1", # N.Virginia
+        "model_type": "claude",
+        "model_id": "global.anthropic.claude-sonnet-5-6"
+    },
+    {
+        "bedrock_region": "us-east-2", # Ohio
+        "model_type": "claude",
+        "model_id": "global.anthropic.claude-sonnet-5-6"
+    }
+]
+
 claude_5_0_opus_models = [   # Opus 5
     {
         "bedrock_region": "us-west-2", # Oregon
@@ -158,6 +176,24 @@ claude_5_5_opus_models = [   # Opus 5.5
         "bedrock_region": "us-east-2", # Ohio
         "model_type": "claude",
         "model_id": "us.anthropic.claude-opus-5-5"
+    }
+]
+
+claude_5_6_opus_models = [   # Opus 5.6
+    {
+        "bedrock_region": "us-west-2", # Oregon
+        "model_type": "claude",
+        "model_id": "us.anthropic.claude-opus-5-6"
+    },
+    {
+        "bedrock_region": "us-east-1", # N.Virginia
+        "model_type": "claude",
+        "model_id": "us.anthropic.claude-opus-5-6"
+    },
+    {
+        "bedrock_region": "us-east-2", # Ohio
+        "model_type": "claude",
+        "model_id": "us.anthropic.claude-opus-5-6"
     }
 ]
 
@@ -536,10 +572,14 @@ def get_model_info(model_name):
         models = claude_5_0_sonnet_models
     elif model_name == "Claude 5.5 Sonnet":
         models = claude_5_5_sonnet_models
+    elif model_name == "Claude 5.6 Sonnet":
+        models = claude_5_6_sonnet_models
     elif model_name == "Claude 5.0 Opus":
         models = claude_5_0_opus_models
     elif model_name == "Claude 5.5 Opus":
         models = claude_5_5_opus_models
+    elif model_name == "Claude 5.6 Opus":
+        models = claude_5_6_opus_models
     elif model_name == "Claude Fable 5":
         models = claude_fable_5_models
     elif model_name == "Claude Fable 5.1":

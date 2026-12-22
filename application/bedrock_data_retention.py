@@ -158,13 +158,19 @@ def opt_in_provider_data_share(region: str = DEFAULT_REGION) -> tuple[bool, str]
         )
 
 
+
+def requires_aws_review(model_id: str) -> bool:
+    """Models that need aws_review / provider_data_share before invocation."""
+    mid = (model_id or "").lower()
+    return "fable" in mid or "claude-opus-5-6" in mid
+
 def ensure_fable_data_retention(
     model_id: str,
     bedrock_region: str = DEFAULT_REGION,
 ) -> bool:
     global FABLE_RETENTION_ENSURED
 
-    if "fable" not in model_id.lower():
+    if not requires_aws_review(model_id):
         return True
 
     if FABLE_RETENTION_ENSURED:

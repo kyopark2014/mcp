@@ -196,4 +196,6 @@ def test_retain_recent_user_messages_newest_first_budget():
 def test_get_model_context_window_defaults():
     assert lg.get_model_context_window("us.anthropic.claude-sonnet-4-5") == 200_000
     assert lg.get_model_context_window("us.anthropic.claude-sonnet-5") == 1_000_000
+    assert lg.get_model_context_window("us.anthropic.claude-sonnet-5-6") == 1_000_000
+    assert lg.get_model_context_window("us.anthropic.claude-opus-5-6") == 1_000_000
     assert lg.get_model_context_window("us.openai.gpt-5.6", "openai") == 272_000
