@@ -5,7 +5,6 @@ import traceback
 import boto3
 import os
 
-from langchain_community.utilities.tavily_search import TavilySearchAPIWrapper
 
 logging.basicConfig(
     level=logging.INFO,  # Default to INFO level
@@ -126,7 +125,7 @@ except Exception as e:
     pass
 
 # api key to use Tavily Search
-tavily_key = tavily_api_wrapper = ""
+tavily_key = ""
 try:
     get_tavily_api_secret = secretsmanager.get_secret_value(
         SecretId=f"tavilyapikey-{projectName}"
@@ -140,7 +139,6 @@ try:
         #logger.info('tavily_api_key: ', tavily_api_key)
 
         if tavily_key:
-            tavily_api_wrapper = TavilySearchAPIWrapper(tavily_api_key=tavily_key)
             os.environ["TAVILY_API_KEY"] = tavily_key
 
         else:
