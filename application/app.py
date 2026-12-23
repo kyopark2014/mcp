@@ -184,7 +184,7 @@ with st.sidebar:
         # Change radio to checkbox
         mcp_options = [
             "knowledge base",
-            "notion", "slack", "text_extraction", "pdf-generator", "web_fetch", "outlook", "trade_info", "gog",
+            "notion", "slack", "text_extraction", "pdf-generator", "outlook", "trade_info", "gog",
             "weather", "korea_weather", "books", "obsidian", "browser-use",        
             "use-aws", "websearch",
             "aws-knowledge", "aws-api", "aws document", "aws cost", "aws cli", "aws ccapi",
@@ -200,7 +200,7 @@ with st.sidebar:
             "사용자 설정"
         ]
         mcp_selections = {}
-        default_selections = ["korea_weather", "web_fetch", "websearch"]
+        default_selections = ["korea_weather", "websearch"]
                 
         with st.expander("MCP 옵션 선택", expanded=True):            
             # Create two columns

@@ -471,9 +471,28 @@ def memory_get(path: str, from_line: int = 0, lines: int = 0) -> str:
         return json.dumps({"text": f"Error reading file: {e}", "path": path}, ensure_ascii=False)
 
 
+def _web_fetch_strands_tools() -> list:
+    """Wrap the in-process web fetch functions as Strands tools."""
+    import web_fetch_tools as wf
+
+    tools = []
+    for lc_tool in wf.WEB_FETCH_TOOLS:
+        fn = lc_tool.func  # plain function behind the LangChain @tool
+
+        def _make(fn):
+            def wrapper(url: str) -> str:
+                return fn(url)
+            wrapper.__name__ = fn.__name__
+            wrapper.__doc__ = fn.__doc__
+            return tool(wrapper)
+
+        tools.append(_make(fn))
+    return tools
+
+
 def get_builtin_tools() -> list:
     """Return the list of built-in tools for the skill-aware agent."""
-    return [execute_code, write_file, read_file, upload_file_to_s3]
+    return [execute_code, write_file, read_file, upload_file_to_s3] + _web_fetch_strands_tools()
 
 #########################################################
 # Strands Agent 
