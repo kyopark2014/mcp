@@ -765,16 +765,16 @@ def load_config(mcp_type):
         }
 
     elif mcp_type == "websearch":
-        gateway_url = get_agentcore_gateway_mcp_url("managed-agent", "us-west-2")
+        gateway_url = get_agentcore_gateway_mcp_url("agent-gateway", "us-west-2")
         if not gateway_url:
             logger.info(
                 "AgentCore gateway websearch MCP skipped: "
-                "managed-agent not found in us-west-2."
+                "agent-gateway not found in us-west-2."
             )
             return {}
         return {
             "mcpServers": {
-                "managed-agent": {
+                "agent-gateway": {
                     "type": "streamable_http",
                     "url": gateway_url,
                     "auth_type": "aws_sigv4",
