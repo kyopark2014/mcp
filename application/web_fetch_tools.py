@@ -18,7 +18,7 @@ import socket
 from urllib.parse import urljoin, urlparse
 
 import requests
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag, UnicodeDammit
 from langchain_core.tools import tool
 
 logger = logging.getLogger("web_fetch_tools")
@@ -94,7 +94,12 @@ def _fetch(url: str) -> tuple[str, str]:
             ctype = resp.headers.get("Content-Type", "")
             encoding = resp.encoding
             if not encoding or encoding.lower() == "iso-8859-1":
-                encoding = resp.apparent_encoding or "utf-8"
+                # No usable charset header. ``resp.apparent_encoding`` cannot be
+                # used here: it re-reads the already streamed body and raises.
+                encoding = (
+                    UnicodeDammit(body, user_encodings=["utf-8"], is_html=True).original_encoding
+                    or "utf-8"
+                )
             return body.decode(encoding, errors="replace"), ctype
     raise ValueError("Too many redirects.")
 
